@@ -1,9 +1,9 @@
-const User = require("../models/User");
-const { generateOtp } = require("../utils/generateOtp");
-const { sendEmail } = require("../utils/sendEmail");
-const jwt = require("jsonwebtoken");
+import User from "../models/User.js";
+import jwt from "jsonwebtoken";
+import { generateOtp } from "../utils/generateOtp.js";
+import { sendEmail } from "../utils/sendEmail.js";
+import { deleteRemoteFile } from "../utils/deleteRemoteFile.js";
 
-// Generate JWT
 const signToken = (user) => {
   return jwt.sign(
     { id: user._id, role: user.role },
@@ -12,73 +12,107 @@ const signToken = (user) => {
   );
 };
 
-// ---------------------------
-// SEND OTP (Email or Phone)
-// ---------------------------
-exports.sendOtp = async (req, res) => {
+export const sendOtp = async (req, res) => {
   try {
-    const { email, phone, role } = req.body;
+    const { email, phone, role,deviceToken } = req.body;
 
     if (!email && !phone) {
-      return res.status(400).json({ message: "Email or Phone required" });
+      return res.status(400).json({ status: "failed", message: "Email or Phone required" });
     }
 
-    const identifier = email || phone;
+    const cleanEmail = email?.trim().toLowerCase() || null;
+    const cleanPhone = phone?.trim() || null;
 
-    let user = await User.findOne({ $or: [{ email }, { phone }] });
+    const query = [];
+    if (cleanEmail) query.push({ email: cleanEmail });
+    if (cleanPhone) query.push({ phone: cleanPhone });
 
+    let user = null;
+    if (query.length > 0) {
+      user = await User.findOne({ $or: query });
+    }
     if (!user) {
       user = await User.create({
         role,
-        email,
-        phone,
-        provider: email ? "email" : "phone",
+        email: cleanEmail,
+        phone: cleanPhone,
+        provider: cleanEmail ? "email" : "phone",
       });
     }
-
-    const otpCode = generateOtp();
-
+    const otpCode = 123456;
     user.otp = {
       code: otpCode,
       expiresAt: Date.now() + 5 * 60 * 1000,
     };
-
+    if(deviceToken){
+      user.deviceToken = deviceToken;
+    }
     await user.save();
 
-    if (email) await sendEmail(email, "Your OTP Code", `Your OTP is ${otpCode}`);
+    if (cleanEmail) {
+      await sendEmail(cleanEmail, "Your OTP Code", `Your OTP is ${otpCode}`);
+    }
 
-    return res.json({
+    return res.status(200).json({
+      status: "success",
       message: "OTP sent",
-      userId: user._id,
+      email: cleanEmail,
+      otp: otpCode,
     });
 
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ status: "failed", error: err.message });
   }
 };
 
-// ---------------------------
-// VERIFY OTP
-// ---------------------------
-exports.verifyOtp = async (req, res) => {
+
+export const verifyOtp = async (req, res) => {
   try {
-    const { userId, otp } = req.body;
+    const { email, phone, otp } = req.body;
 
-    const user = await User.findById(userId);
+    if (!email && !phone) {
+      return res.status(400).json({ status: "failed", message: "Email or Phone is required" });
+    }
 
-    if (!user) return res.status(404).json({ message: "User not found" });
+    const cleanEmail = email?.trim().toLowerCase() || null;
+    const cleanPhone = phone?.trim() || null;
 
-    if (!user.otp || user.otp.code !== otp)
-      return res.status(400).json({ message: "Invalid OTP" });
+    const orQuery = [];
+    if (cleanEmail) orQuery.push({ email: cleanEmail });
+    if (cleanPhone) orQuery.push({ phone: cleanPhone });
 
-    if (user.otp.expiresAt < Date.now())
-      return res.status(400).json({ message: "OTP expired" });
+    const user = await User.findOne({ $or: orQuery });
 
+    if (!user) {
+      return res.status(404).json({ status: "failed", message: "User not found" });
+    }
+
+    const dbOtp = String(user?.otp?.code || "");
+    const inputOtp = String(otp || "");
+
+    if (!user.otp || dbOtp !== inputOtp) {
+      return res.status(400).json({ status: "failed", message: "Invalid OTP" });
+    }
+
+    if (user.otp.expiresAt < Date.now()) {
+      return res.status(400).json({ status: "failed", message: "OTP expired" });
+    }
+    if(user.isVerified){
+      return  res.status(400).json({
+        status: "failed",
+        message: "User already verified"
+      });
+    }
     const token = signToken(user);
+
+    user.otp = null;
+    user.isVerified = true;
+    await user.save();
 
     if (!user.profileCompleted) {
       return res.json({
-        message: "Profile Incomplete",
+        status: "success",
+        message: "Otp Verified. Complete your profile",
         profileCompleted: false,
         userId: user._id,
         token,
@@ -86,33 +120,33 @@ exports.verifyOtp = async (req, res) => {
     }
 
     return res.json({
-      message: "Login successful",
+      status: "success",
+      message: "Login Successful",
       profileCompleted: true,
       token,
       user,
     });
 
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ status: "failed", error: err.message });
   }
 };
 
-// ---------------------------
-// SOCIAL LOGIN
-// ---------------------------
-exports.socialLogin = async (req, res) => {
+
+
+export const socialLogin = async (req, res) => {
   try {
     const { provider, providerId, email, name, avatar, role, deviceToken } = req.body;
-
+    const cleanEmail = email?.trim().toLowerCase() || null;
     if (!provider || !providerId)
-      return res.status(400).json({ message: "provider & providerId required" });
+      return res.status(400).json({ status: "failed", message: "provider & providerId required" });
 
     let user = await User.findOne({ provider, providerId });
 
     if (!user) {
       user = await User.create({
         role,
-        email,
+        email: cleanEmail,
         provider,
         providerId,
         firstName: name,
@@ -122,57 +156,217 @@ exports.socialLogin = async (req, res) => {
     }
 
     const token = signToken(user);
+    user.deviceToken = deviceToken || user.deviceToken;
+    user.socialLogin = true;
+    user.isVerified = true;
+    user.profileCompleted = true;
+    await user.save();
 
-    if (!user.profileCompleted) {
-      return res.json({
-        message: "Profile Incomplete",
-        profileCompleted: false,
-        userId: user._id,
-        token,
-      });
-    }
-
-    return res.json({
+    return res.status(200).json({
+      status: "success",
       message: "Login Successful",
       profileCompleted: true,
+      isVerified: user.isVerified,
+      isSocialLogin: user.socialLogin,
       user,
       token,
     });
 
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ status: "failed", error: err.message });
   }
 };
 
-// ---------------------------
-// COMPLETE PROFILE
-// ---------------------------
-exports.completeProfile = async (req, res) => {
+export const completeProfile = async (req, res) => {
   try {
-    const { userId, firstName, lastName, phone, avatar, address } = req.body;
+    const { firstName, lastName, phone, address } = req.body;
+    const userId = req.user._id;
 
     if (!phone)
       return res.status(400).json({ message: "Phone number is required" });
 
-    const user = await User.findByIdAndUpdate(
-      userId,
-      {
-        firstName,
-        lastName,
-        phone,
-        avatar,
-        address,
-        profileCompleted: true,
-      },
-      { new: true }
-    );
+    const existingUser = await User.findById(userId);
 
-    return res.json({
-      message: "Profile Completed",
-      user,
+    if (!existingUser) {
+      return res.status(404).json({ status: "failed", message: "User not found" });
+    }
+
+    const isFirstTime = !existingUser.profileCompleted;
+
+    if (req.file && req.file.location) {
+      if (existingUser.avatar_key) {
+        await deleteRemoteFile(existingUser.avatar_key);
+      }
+
+      existingUser.avatar = req.file.location;
+      existingUser.avatar_key = req.file.key;  
+    }
+
+    existingUser.firstName = firstName || existingUser.firstName;
+    existingUser.lastName = lastName || existingUser.lastName;
+    existingUser.phone = phone;
+    existingUser.address = address || existingUser.address;
+    existingUser.profileCompleted = true;
+
+    await existingUser.save();
+
+    return res.status(200).json({
+      status: "success",
+      message: isFirstTime ? "Profile Created" : "Profile Updated",
+      user: existingUser,
+      profileCreated: isFirstTime,
     });
 
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return res.status(500).json({ status: "failed", error: err.message });
+  }
+};
+export const resendOtp = async (req, res) => {
+  try {
+    const { email, phone } = req.body;
+
+    if (!email && !phone) {
+      return res.status(400).json({
+        status: "failed",
+        message: "Email or Phone is required"
+      });
+    }
+
+    const cleanEmail = email?.trim().toLowerCase() || null;
+    const cleanPhone = phone?.trim() || null;
+
+    const orQuery = [];
+    if (cleanEmail) orQuery.push({ email: cleanEmail });
+    if (cleanPhone) orQuery.push({ phone: cleanPhone });
+
+    const user = await User.findOne({ $or: orQuery });
+    if(user.isVerified){
+      return  res.status(400).json({
+        status: "failed",
+        message: "User already verified"
+      });
+    }
+    if (!user) {
+      return res.status(404).json({
+        status: "failed",
+        message: "User not found"
+      });
+    }
+    
+    // const otpCode = String(generateOtp());
+    const otpCode = 123456;
+
+    user.otp = {
+      code: otpCode,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    };
+
+    await user.save();
+
+    if (cleanEmail) {
+      await sendEmail(cleanEmail, "Your New OTP Code", `Your new OTP is ${otpCode}`);
+    }
+
+    if (cleanPhone) {
+      console.log(`OTP sent to phone: ${cleanPhone} → ${otpCode}`);
+    }
+
+    return res.status(200).json({
+      status: "success",
+      message: "OTP resent successfully",
+      identifier: cleanEmail || cleanPhone,
+    });
+
+  } catch (err) {
+    return res.status(500).json({ status: "failed", error: err.message });
+  }
+};
+
+export const toggleNotification = async (req, res) => {
+  try {
+    const userId = req.user._id;
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ status: "failed", message: "User not found" });
+    }
+
+    user.notificationsEnabled = !user.notificationsEnabled;
+    await user.save();
+
+    return res.status(200).json({
+      status: "success",
+      message: user.notificationsEnabled
+        ? "Notifications enabled"
+        : "Notifications disabled",
+      notificationsEnabled: user.notificationsEnabled,
+    });
+  } catch (err) {
+    return res.status(500).json({ status: "failed", error: err.message });
+  }
+};
+export const getProfile = async (req, res) => {
+  try {
+    const userId = req.user._id;
+
+    const user = await User.findById(userId).select("-otp");
+    if (!user) {
+      return res.status(404).json({ status: "failed", message: "User not found" });
+    }
+
+    return res.status(200).json({ status: "success", user });
+
+  } catch (err) {
+    return res.status(500).json({ status: "failed", error: err.message });
+  }
+};
+export const logout = async (req, res) => {
+  try {
+    const userId = req.user._id;
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ status: "failed", message: "User not found" });
+    }
+    user.deviceToken = null;
+    await user.save();
+    return res.status(200).json({status: "success", message: "Logged out successfully" });
+  } catch (err) {
+    return res.status(500).json({ status: "failed", error: err.message });
+  }
+};
+export const deleteAccount = async (req, res) => {
+  try {
+    const userId = req.user._id;
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    if (user.avatar_key) {
+      try {
+        await deleteRemoteFile(user.avatar_key);
+      } catch (err) {
+        console.error("Failed to delete remote avatar:", err.message);
+      }
+    }
+
+    await User.findByIdAndDelete(userId);
+
+    return res.status(200).json({
+      status: "success",
+      message: "Account deleted successfully",
+    });
+  } catch (err) {
+    return res.status(500).json({ status: "failed", error: err.message });
+  }
+};
+export const getAllUsers = async (req, res) => {
+  try {
+    const users = await User.find().select("-otp -password");
+    return res.status(200).json({ status: "success", users });
+  } catch (err) {
+    return res.status(500).json({ status: "failed", error: err.message });
   }
 };

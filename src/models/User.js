@@ -1,4 +1,4 @@
-const mongoose = require("mongoose");
+import mongoose from "mongoose";
 
 const userSchema = new mongoose.Schema({
   role: {
@@ -9,16 +9,16 @@ const userSchema = new mongoose.Schema({
 
   email: {
     type: String,
-    lowercase: true,
+    unique: true,
+    sparse: true,
   },
-
   phone: {
     type: String,
   },
 
   otp: {
-    code: String,
-    expiresAt: Date,
+    code: { type: String },
+    expiresAt: { type: Date },
   },
 
   provider: {
@@ -35,22 +35,16 @@ const userSchema = new mongoose.Schema({
       type: Boolean,
       default: false,
     },
-    is_password_reset_pending: {
-      type: Boolean, default: false 
-    },
     notificationsEnabled: {
       type: Boolean,
       default: true,
-    },
-    termsAccepted: {
-      type: Boolean,
-      default: false,
-    },    
+    },  
   providerId: String,
 
   firstName: String,
   lastName: String,
   avatar: String,
+  avatar_key: String,
   address: String,
 
   profileCompleted: {
@@ -60,5 +54,4 @@ const userSchema = new mongoose.Schema({
 
   deviceToken: String,
 }, { timestamps: true });
-
-module.exports = mongoose.model("User", userSchema);
+export default mongoose.model("User", userSchema);

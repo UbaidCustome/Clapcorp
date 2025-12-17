@@ -3,7 +3,8 @@ import jwt from "jsonwebtoken";
 import { generateOtp } from "../utils/generateOtp.js";
 import { sendEmail } from "../utils/sendEmail.js";
 import { deleteRemoteFile } from "../utils/deleteRemoteFile.js";
-
+import Content from "../models/Content.js";
+import HelpSupport from "../models/HelpSupport.js";
 const signToken = (user) => {
   return jwt.sign(
     { id: user._id, role: user.role },
@@ -368,5 +369,143 @@ export const getAllUsers = async (req, res) => {
     return res.status(200).json({ status: "success", users });
   } catch (err) {
     return res.status(500).json({ status: "failed", error: err.message });
+  }
+};
+export const upsertContent = async (req, res) => {
+  try {
+    const { slug, title, body } = req.body;
+
+    if (!slug || !body) {
+      return res.status(400).json({
+        status: "failed",
+        message: "Slug and body are required",
+      });
+    }
+
+    const cleanSlug = slug.trim().toLowerCase();
+
+    const content = await Content.findOneAndUpdate(
+      { slug: cleanSlug },
+      {
+        slug: cleanSlug,
+        title,
+        body,
+      },
+      { new: true, upsert: true }
+    );
+
+    return res.status(200).json({
+      status: "success",
+      message: "Content saved successfully",
+      content,
+    });
+
+  } catch (err) {
+    return res.status(500).json({
+      status: "failed",
+      error: err.message,
+    });
+  }
+};
+export const getContentBySlug = async (req, res) => {
+  try {
+    const { slug } = req.params;
+
+    if (!slug) {
+      return res.status(400).json({
+        status: "failed",
+        message: "Slug is required",
+      });
+    }
+
+    const content = await Content.findOne({
+      slug: slug.trim().toLowerCase(),
+    });
+
+    if (!content) {
+      return res.status(404).json({
+        status: "failed",
+        message: "Content not found",
+      });
+    }
+
+    return res.status(200).json({
+      status: "success",
+      content,
+    });
+
+  } catch (err) {
+    return res.status(500).json({
+      status: "failed",
+      error: err.message,
+    });
+  }
+};
+export const submitHelpSupport = async (req, res) => {
+  try {
+    const { subject, message } = req.body;
+    const userId = req.user._id;
+
+    if (!subject || !message) {
+      return res.status(400).json({
+        status: "failed",
+        message: "Subject and message are required",
+      });
+    }
+
+    const ticket = await HelpSupport.create({
+      user: userId,
+      subject: subject.trim(),
+      message: message.trim(),
+    });
+
+    return res.status(201).json({
+      status: "success",
+      message: "Help request submitted successfully",
+      ticket,
+    });
+
+  } catch (err) {
+    return res.status(500).json({
+      status: "failed",
+      error: err.message,
+    });
+  }
+};
+export const getMyHelpRequests = async (req, res) => {
+  try {
+    const userId = req.user._id;
+
+    const tickets = await HelpSupport.find({ user: userId })
+      .sort({ createdAt: -1 });
+
+    return res.status(200).json({
+      status: "success",
+      tickets,
+    });
+
+  } catch (err) {
+    return res.status(500).json({
+      status: "failed",
+      error: err.message,
+    });
+  }
+};
+export const getAllHelpRequests = async (req, res) => {
+  try {
+    const tickets = await HelpSupport.find()
+      .populate("user", "email firstName lastName")
+      .sort({ createdAt: -1 });
+
+    return res.status(200).json({
+      status: "success",
+      tickets,
+    });
+
+  } catch (err) {
+    return res.status(500).json({
+      status: "failed",
+      error: err.message,
+    });
   }
 };
